@@ -1,0 +1,38 @@
+{
+  "name": "x-mcp-2.0",
+  "version": "1.0.0",
+  "description": "MCP server for X/Twitter API v2 with OAuth 2.0 PKCE authentication",
+  "main": "dist/index.js",
+  "bin": {
+    "x-mcp": "dist/index.js",
+    "x-mcp-auth": "dist/auth.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "ts-node src/index.ts",
+    "auth": "ts-node src/auth.ts",
+    "start": "node dist/index.js"
+  },
+  "keywords": [
+    "mcp",
+    "twitter",
+    "x",
+    "oauth2",
+    "claude",
+    "ai-agent"
+  ],
+  "author": "JFan5",
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "express": "^4.21.0",
+    "twitter-api-v2": "^1.18.2",
+    "zod": "4.3.6"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.0.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.7.0"
+  }
+}
