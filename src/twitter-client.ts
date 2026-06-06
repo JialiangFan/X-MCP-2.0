@@ -8,11 +8,59 @@ const TOKEN_FILE = path.join(
   ".x-mcp-tokens.json"
 );
 
+type ReadBackend = "twitter" | "xquik";
+
+interface XquikTweet {
+  id: string;
+  text: string;
+  createdAt?: string;
+  url?: string;
+  likeCount?: number;
+  retweetCount?: number;
+  replyCount?: number;
+  viewCount?: number;
+  author?: XquikAuthor | null;
+}
+
+interface XquikAuthor {
+  username?: string;
+  name?: string;
+}
+
+interface XquikTweetResponse {
+  tweet: XquikTweet;
+  author?: XquikAuthor | null;
+}
+
+interface XquikTweetsResponse {
+  tweets?: XquikTweet[];
+}
+
+interface XquikUser {
+  id: string;
+  username: string;
+  name?: string;
+  description?: string;
+  followers?: number;
+  following?: number;
+  statusesCount?: number;
+  createdAt?: string;
+  profilePicture?: string;
+  verified?: boolean;
+}
+
+interface XquikUsersResponse {
+  users?: XquikUser[];
+}
+
 export class TwitterClient {
   private client: TwitterApi;
   private authClient: TwitterApi;
   private config: OAuth2Config;
   private userId: string | null = null;
+  private readBackend: ReadBackend;
+  private xquikApiKey?: string;
+  private xquikBaseUrl: string;
 
   constructor(config: OAuth2Config) {
     this.config = config;
@@ -21,6 +69,12 @@ export class TwitterClient {
       clientId: config.clientId,
       clientSecret: config.clientSecret,
     });
+    this.readBackend =
+      process.env.X_MCP_READ_BACKEND === "xquik" ? "xquik" : "twitter";
+    this.xquikApiKey = process.env.XQUIK_API_KEY;
+    this.xquikBaseUrl = (
+      process.env.XQUIK_BASE_URL || "https://xquik.com/api/v1"
+    ).replace(/\/+$/, "");
   }
 
   /** Refresh access token if a refresh token is available */
@@ -79,6 +133,156 @@ export class TwitterClient {
 
   // ─── Tools ───────────────────────────────────────────────
 
+  private useXquikReads(): boolean {
+    return this.readBackend === "xquik";
+  }
+
+  private async xquikGet<T>(
+    endpoint: string,
+    params: Record<string, string | number | boolean | undefined> = {}
+  ): Promise<T> {
+    if (!this.xquikApiKey) {
+      throw new TwitterApiError("XQUIK_API_KEY is required for Xquik reads");
+    }
+
+    const url = new URL(`${this.xquikBaseUrl}${endpoint}`);
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined) {
+        url.searchParams.set(key, String(value));
+      }
+    }
+
+    const response = await fetch(url, {
+      headers: {
+        Accept: "application/json",
+        "x-api-key": this.xquikApiKey,
+      },
+    });
+    const text = await response.text();
+    let data: unknown = {};
+
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      throw new TwitterApiError(
+        `Xquik request failed: ${text || "Invalid JSON response"}`,
+        response.status,
+        text
+      );
+    }
+
+    if (!response.ok) {
+      throw new TwitterApiError(
+        `Xquik request failed: ${this.xquikErrorMessage(data, text)}`,
+        response.status,
+        data
+      );
+    }
+
+    return data as T;
+  }
+
+  private xquikErrorMessage(data: unknown, fallback: string): string {
+    if (data && typeof data === "object") {
+      const record = data as Record<string, unknown>;
+      if (typeof record.message === "string") return record.message;
+      if (typeof record.error === "string") return record.error;
+      if (record.error && typeof record.error === "object") {
+        const nested = record.error as Record<string, unknown>;
+        if (typeof nested.message === "string") return nested.message;
+      }
+    }
+    return fallback || "Unknown Xquik API error";
+  }
+
+  private formatXquikTweet(tweet: XquikTweet, author?: XquikAuthor | null) {
+    const tweetAuthor = tweet.author || author || null;
+    return {
+      id: tweet.id,
+      text: tweet.text,
+      author: tweetAuthor?.username
+        ? {
+            name: tweetAuthor.name || tweetAuthor.username,
+            username: tweetAuthor.username,
+          }
+        : null,
+      metrics: {
+        like_count: tweet.likeCount,
+        retweet_count: tweet.retweetCount,
+        reply_count: tweet.replyCount,
+        impression_count: tweet.viewCount,
+      },
+      createdAt: tweet.createdAt,
+      url: tweet.url || `https://x.com/i/status/${tweet.id}`,
+    };
+  }
+
+  private formatXquikUser(user: XquikUser) {
+    return {
+      id: user.id,
+      username: user.username,
+      name: user.name || user.username,
+      description: user.description,
+      profile_image_url: user.profilePicture,
+      public_metrics: {
+        followers_count: user.followers,
+        following_count: user.following,
+        tweet_count: user.statusesCount,
+      },
+      created_at: user.createdAt,
+      verified: user.verified,
+    };
+  }
+
+  private async searchTweetsFromXquik(query: string, maxResults: number) {
+    const result = await this.xquikGet<XquikTweetsResponse>(
+      "/x/tweets/search",
+      {
+        q: query,
+        queryType: "Latest",
+        limit: maxResults,
+      }
+    );
+    return (result.tweets || []).map((tweet) => this.formatXquikTweet(tweet));
+  }
+
+  private async getTweetFromXquik(tweetId: string) {
+    const result = await this.xquikGet<XquikTweetResponse>(
+      `/x/tweets/${encodeURIComponent(tweetId)}`
+    );
+    return this.formatXquikTweet(result.tweet, result.author);
+  }
+
+  private async getUserByUsernameFromXquik(username: string) {
+    const normalized = username.replace(/^@/, "").toLowerCase();
+    const result = await this.xquikGet<XquikUsersResponse>("/x/users/search", {
+      q: normalized,
+    });
+    const user = (result.users || []).find(
+      (item) => item.username.toLowerCase() === normalized
+    );
+    if (!user) {
+      throw new TwitterApiError(`Failed to get user: ${username} not found`);
+    }
+    return this.formatXquikUser(user);
+  }
+
+  private async getUserTweetsFromXquik(
+    username: string,
+    maxResults: number = 10
+  ) {
+    const user = await this.getUserByUsernameFromXquik(username);
+    const result = await this.xquikGet<XquikTweetsResponse>(
+      `/x/users/${encodeURIComponent(user.id)}/tweets`,
+      {
+        limit: maxResults,
+        includeReplies: false,
+        includeParentTweet: false,
+      }
+    );
+    return (result.tweets || []).map((tweet) => this.formatXquikTweet(tweet));
+  }
+
   async postTweet(
     text: string,
     options?: { replyToTweetId?: string; quoteTweetId?: string }
@@ -108,6 +312,10 @@ export class TwitterClient {
   }
 
   async searchTweets(query: string, maxResults: number = 10) {
+    if (this.useXquikReads()) {
+      return this.searchTweetsFromXquik(query, maxResults);
+    }
+
     await this.refreshIfNeeded();
     try {
       const result = await this.client.v2.search(query, {
@@ -149,6 +357,10 @@ export class TwitterClient {
   }
 
   async getTweet(tweetId: string) {
+    if (this.useXquikReads()) {
+      return this.getTweetFromXquik(tweetId);
+    }
+
     await this.refreshIfNeeded();
     try {
       const result = await this.client.v2.singleTweet(tweetId, {
@@ -207,6 +419,10 @@ export class TwitterClient {
   }
 
   async getUserByUsername(username: string) {
+    if (this.useXquikReads()) {
+      return this.getUserByUsernameFromXquik(username);
+    }
+
     await this.refreshIfNeeded();
     try {
       const result = await this.client.v2.userByUsername(username, {
@@ -307,6 +523,10 @@ export class TwitterClient {
   }
 
   async getUserTweets(username: string, maxResults: number = 10) {
+    if (this.useXquikReads()) {
+      return this.getUserTweetsFromXquik(username, maxResults);
+    }
+
     await this.refreshIfNeeded();
     try {
       const user = await this.client.v2.userByUsername(username);
