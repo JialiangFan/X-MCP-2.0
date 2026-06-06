@@ -109,6 +109,29 @@ Or for **Claude Code**, add to `~/.claude/settings.json`:
 npm run build
 ```
 
+### Optional Xquik Read Backend
+
+By default, every tool uses the Twitter API v2 client configured above. To route
+read tools through Xquik while keeping write and engagement tools on the
+existing Twitter client, add:
+
+```json
+{
+  "env": {
+    "CLIENT_ID": "your_client_id",
+    "CLIENT_SECRET": "your_client_secret",
+    "ACCESS_TOKEN": "your_access_token",
+    "REFRESH_TOKEN": "your_refresh_token",
+    "X_MCP_READ_BACKEND": "xquik",
+    "XQUIK_API_KEY": "your_xquik_api_key"
+  }
+}
+```
+
+`search_tweets`, `get_tweet`, `get_user`, and `get_user_tweets` use Xquik
+when `X_MCP_READ_BACKEND=xquik`. Posting, likes, retweets, replies, and the
+home timeline continue to use the existing Twitter API v2 client.
+
 ## Token Refresh
 
 If you included the `REFRESH_TOKEN`, X-MCP 2.0 automatically refreshes your access token when it expires (every 2 hours). No manual intervention needed.
